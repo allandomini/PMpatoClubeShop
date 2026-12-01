@@ -23,21 +23,47 @@
       - unattended-upgrades
     state: present
 
-- name: Aplica atualizações de segurança pendentes
+# Parâmetro update_os do pipeline.
+- name: Aplica as atualizações do sistema operacional
   ansible.builtin.apt:
     upgrade: safe
-  register: common_upgrade
-  changed_when: "'0 upgraded' not in (common_upgrade.stdout | default(''))"
+  when: update_os | bool
 
-- name: Consulta o fuso horário atual
-  ansible.builtin.command: timedatectl show --property=Timezone --value
-  register: common_timezone
-  changed_when: false
+# Parâmetro extra_packages do pipeline (lista ou "a,b,c"). Os nomes vêm
+# de fora: só passam nomes válidos de pacote Debian.
+- name: Normaliza a lista de pacotes adicionais
+  ansible.builtin.set_fact:
+    common_extra_packages: >-
+      {{ ((extra_packages.split(',') if extra_packages is string else extra_packages)
+          | map('trim') | reject('equalto', '') | list) }}
+
+- name: Valida os nomes dos pacotes adicionais
+  ansible.builtin.assert:
+    that: item is match('^[a-z0-9][a-z0-9+.-]+$')
+    fail_msg: "Nome de pacote inválido em extra_packages: {{ item }}"
+    quiet: true
+  loop: "{{ common_extra_packages }}"
+
+- name: Instala os pacotes adicionais
+  ansible.builtin.apt:
+    name: "{{ common_extra_packages }}"
+    state: present
+  when: common_extra_packages | length > 0
 
 - name: Define o fuso horário
-  ansible.builtin.command: timedatectl set-timezone {{ kubeshop_timezone }}
-  when: common_timezone.stdout != kubeshop_timezone
-  changed_when: true
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ kubeshop_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: Registra o fuso horário em /etc/timezone
+  ansible.builtin.copy:
+    dest: /etc/timezone
+    content: "{{ kubeshop_timezone }}\n"
+    owner: root
+    group: root
+    mode: "0644"
 
 # ----------------------------------------------------------
 # SSH: somente chave, sem login de root (REQ-04)

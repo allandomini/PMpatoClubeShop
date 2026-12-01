@@ -34,6 +34,35 @@ on:
           - implantar-app
           - verificar
           - desativar
+      environment:
+        description: "Ambiente de destino"
+        type: choice
+        default: prod
+        options: [dev, homolog, prod]
+      instance_name:
+        description: "Nome da VM da aplicação (a do banco recebe -db)"
+        type: string
+        default: vm-kubeshop
+      instance_type:
+        description: "Tamanho da VM da aplicação (ex.: Standard_B2s, Standard_B2ms)"
+        type: string
+        default: Standard_B2s
+      docker_image:
+        description: "Prefixo das imagens (ex.: ghcr.io/allandomini/kubeshop); vazio = constrói na VM"
+        type: string
+        default: ""
+      docker_tag:
+        description: "Versão das imagens (tag explícita, ex.: 1.0.0)"
+        type: string
+        default: "1.0.0"
+      update_os:
+        description: "Aplicar atualizações do sistema operacional"
+        type: boolean
+        default: false
+      extra_packages:
+        description: "Pacotes adicionais separados por vírgula (ex.: htop,tree)"
+        type: string
+        default: ""
       confirmacao:
         description: Para "desativar", digite DESATIVAR
         type: string
@@ -50,6 +79,34 @@ on:
         type: string
         required: false
         default: ""
+      environment:
+        description: "Ambiente de destino"
+        type: string
+        default: prod
+      instance_name:
+        description: "Nome da VM da aplicação (a do banco recebe -db)"
+        type: string
+        default: vm-kubeshop
+      instance_type:
+        description: "Tamanho da VM da aplicação (ex.: Standard_B2s, Standard_B2ms)"
+        type: string
+        default: Standard_B2s
+      docker_image:
+        description: "Prefixo das imagens (ex.: ghcr.io/allandomini/kubeshop); vazio = constrói na VM"
+        type: string
+        default: ""
+      docker_tag:
+        description: "Versão das imagens (tag explícita, ex.: 1.0.0)"
+        type: string
+        default: "1.0.0"
+      update_os:
+        description: "Aplicar atualizações do sistema operacional"
+        type: boolean
+        default: false
+      extra_packages:
+        description: "Pacotes adicionais separados por vírgula (ex.: htop,tree)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -58,11 +115,20 @@ permissions:
 # Terraform também tem trava nativa (lease do Blob), mas a fila evita
 # que uma execução espere ou falhe por causa de outra.
 concurrency:
-  group: kubeshop-infra-producao
+  group: kubeshop-infra-${{ inputs.environment || 'prod' }}
   cancel-in-progress: false
 
 env:
   ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+  # Parâmetros do pipeline (enunciado PM-04), lidos pelo Terraform
+  # (TF_VAR_*) e pelo Ansible (KS_* -> arquivo de variáveis extras).
+  KS_ENVIRONMENT: ${{ inputs.environment || 'prod' }}
+  KS_DOCKER_IMAGE: ${{ inputs.docker_image }}
+  KS_DOCKER_TAG: ${{ inputs.docker_tag || '1.0.0' }}
+  KS_UPDATE_OS: ${{ inputs.update_os && 'true' || 'false' }}
+  KS_EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+  TF_VAR_instance_name: ${{ inputs.instance_name || 'vm-kubeshop' }}
+  TF_VAR_instance_type: ${{ inputs.instance_type || 'Standard_B2s' }}
 
 jobs:
   # --------------------------------------------------------
@@ -87,6 +153,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -99,7 +166,9 @@ jobs:
 
       - name: Plano
         working-directory: terraform
-        run: terraform plan -out=tfplan -no-color | tee plan.txt
+        run: |
+          set -o pipefail
+          terraform plan -out=tfplan -no-color | tee plan.txt
 
       - name: Resumo do plano
         id: resumo
@@ -149,6 +218,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -210,6 +280,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -219,12 +290,14 @@ jobs:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           mongo-root-password: ${{ secrets.KUBESHOP_MONGO_ROOT_PASSWORD }}
           mongo-app-password: ${{ secrets.KUBESHOP_MONGO_APP_PASSWORD }}
+          registry-user: ${{ vars.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
 
       - name: Executa o site.yml
         working-directory: ansible
         run: |
           set -o pipefail
-          ansible-playbook site.yml | tee ../ansible-site.log
+          ansible-playbook site.yml -e "@${KUBESHOP_PARAMS_FILE}" | tee ../ansible-site.log
 
       - name: Fecha o SSH temporário
         if: always()
@@ -260,6 +333,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -269,12 +343,14 @@ jobs:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           mongo-root-password: ${{ secrets.KUBESHOP_MONGO_ROOT_PASSWORD }}
           mongo-app-password: ${{ secrets.KUBESHOP_MONGO_APP_PASSWORD }}
+          registry-user: ${{ vars.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
 
       - name: Implanta a versão ${{ inputs.ref || github.sha }}
         working-directory: ansible
         run: |
           set -o pipefail
-          ansible-playbook site.yml --tags app | tee ../ansible-app.log
+          ansible-playbook site.yml --tags app -e "@${KUBESHOP_PARAMS_FILE}" | tee ../ansible-app.log
 
       - name: Fecha o SSH temporário
         if: always()
@@ -316,6 +392,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -325,10 +402,12 @@ jobs:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           mongo-root-password: ${{ secrets.KUBESHOP_MONGO_ROOT_PASSWORD }}
           mongo-app-password: ${{ secrets.KUBESHOP_MONGO_APP_PASSWORD }}
+          registry-user: ${{ vars.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
 
       - name: Saúde e isolamento do banco
         working-directory: ansible
-        run: ansible-playbook site.yml --tags verificar
+        run: ansible-playbook site.yml --tags verificar -e "@${KUBESHOP_PARAMS_FILE}"
 
       - name: Endereços em que o MongoDB escuta
         working-directory: ansible
@@ -377,6 +456,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -386,6 +466,8 @@ jobs:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           mongo-root-password: ${{ secrets.KUBESHOP_MONGO_ROOT_PASSWORD }}
           mongo-app-password: ${{ secrets.KUBESHOP_MONGO_APP_PASSWORD }}
+          registry-user: ${{ vars.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
 
       # Sem backup final bem-sucedido, nada é destruído.
       - name: Backup final (enviado ao Blob Storage)
@@ -397,8 +479,7 @@ jobs:
 
       # O disco de dados, a conta de backups e o grupo de recursos que os
       # contém saem do estado do Terraform: continuam existindo no Azure e
-      # não são destruídos (o grupo de recursos nunca é apagado com algo
-      # dentro; o provedor também recusaria).
+      # não são destruídos.
       - name: Preserva o disco de dados, os backups e o grupo de recursos
         working-directory: terraform
         run: |
@@ -430,7 +511,7 @@ jobs:
             echo "Destruídos: VMs, discos de sistema, rede (VNet, sub-redes, NAT Gateway, IPs públicos, NSGs)."
             echo ""
             echo "**Continuam existindo (podem gerar custo):**"
-            echo "- Grupo de recursos \`kubeshop-rg\`, com o disco de dados \`kubeshop-mongo-data\` e a conta de armazenamento dos backups"
+            echo "- Grupo de recursos \`kubeshop-${{ env.KS_ENVIRONMENT }}-rg\`, com o disco de dados e a conta de backups"
             echo "- Contêiner de backups com os dumps do MongoDB (inclui o backup final desta execução)"
             echo "- Conta de armazenamento do estado do Terraform"
             echo ""

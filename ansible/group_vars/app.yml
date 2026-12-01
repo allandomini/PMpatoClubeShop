@@ -7,11 +7,13 @@ app_base_dir: /opt/kubeshop
 # Porta pública da loja (Nginx do container "web" escuta em 8080).
 app_public_port: 80
 
-# Integração com o CI/CD existente:
-# - false: o Ansible envia o código do commit atual e as imagens
-#          são construídas na própria VM (padrão).
-# - true:  o CI/CD publica as imagens em um registro e informa as
-#          referências abaixo (ex.: ghcr.io/org/kubeshop-api:1.4.0).
-app_use_registry_images: false
-app_api_image: "kubeshop-api:{{ kubeshop_version }}"
-app_web_image: "kubeshop-web:{{ kubeshop_version }}"
+# Parâmetros docker_image e docker_tag (group_vars/all.yml):
+# - docker_image vazio: o Ansible envia o código do commit atual e as
+#   imagens são construídas na própria VM.
+# - docker_image definido (ex.: ghcr.io/org/kubeshop): usa as imagens
+#   publicadas <docker_image>-api:<docker_tag> e -web:<docker_tag>.
+#   Trocar a tag atualiza os containers de forma controlada.
+app_use_registry_images: "{{ docker_image | length > 0 }}"
+app_api_image: "{{ (docker_image ~ '-api:' ~ docker_tag) if app_use_registry_images else ('kubeshop-api:' ~ kubeshop_version) }}"
+app_web_image: "{{ (docker_image ~ '-web:' ~ docker_tag) if app_use_registry_images else ('kubeshop-web:' ~ kubeshop_version) }}"
+app_version: "{{ docker_tag if app_use_registry_images else kubeshop_version }}"

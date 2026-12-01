@@ -82,10 +82,26 @@ variable "domain_name_label" {
 # Máquinas virtuais
 # ----------------------------------------------------------
 
-variable "app_vm_size" {
-  description = "Tamanho da VM da aplicação. Standard_B2s: 2 vCPU e 4 GB, folga para construir as imagens na própria VM. Standard_B1ms (2 GB) funciona se as imagens vierem de um registro."
+variable "instance_name" {
+  description = "Parâmetro do pipeline: nome da VM da aplicação (a do banco recebe o sufixo -db). Trocar o nome recria as VMs; o disco de dados é preservado."
+  type        = string
+  default     = "vm-kubeshop"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,40}[a-z0-9]$", var.instance_name))
+    error_message = "Use de 3 a 42 caracteres: letras minúsculas, números e hífen, começando por letra."
+  }
+}
+
+variable "instance_type" {
+  description = "Parâmetro do pipeline: tamanho da VM da aplicação (ex.: Standard_B2s). Trocar o tamanho redimensiona a VM no lugar (reinicia, não recria)."
   type        = string
   default     = "Standard_B2s"
+
+  validation {
+    condition     = can(regex("^Standard_[A-Za-z0-9_]+$", var.instance_type))
+    error_message = "Informe um tamanho de VM do Azure, como Standard_B2s ou Standard_B2ms."
+  }
 }
 
 variable "db_vm_size" {
@@ -127,12 +143,12 @@ variable "mongo_data_disk_gb" {
 }
 
 variable "backup_storage_account" {
-  description = "Nome da conta de armazenamento dos dumps do MongoDB: 3 a 24 letras minúsculas e números, único em todo o Azure."
+  description = "Prefixo da conta de armazenamento dos dumps: 3 a 21 letras minúsculas e números. O Terraform acrescenta dev, hml ou prd conforme o ambiente; o nome final precisa ser único em todo o Azure."
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9]{3,24}$", var.backup_storage_account))
-    error_message = "Use de 3 a 24 caracteres, só letras minúsculas e números."
+    condition     = can(regex("^[a-z0-9]{3,21}$", var.backup_storage_account))
+    error_message = "Use de 3 a 21 caracteres, só letras minúsculas e números (o sufixo do ambiente completa até 24)."
   }
 }
 
@@ -182,7 +198,12 @@ variable "project_name" {
 }
 
 variable "environment" {
-  description = "Nome do ambiente (vai nas tags)."
+  description = "Parâmetro do pipeline: ambiente de destino. Define nomes, tags, o arquivo de estado (um por ambiente) e a conta de backups."
   type        = string
-  default     = "producao"
+  default     = "prod"
+
+  validation {
+    condition     = contains(["dev", "homolog", "prod"], var.environment)
+    error_message = "Use dev, homolog ou prod."
+  }
 }

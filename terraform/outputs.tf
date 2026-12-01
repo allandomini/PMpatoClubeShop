@@ -105,12 +105,13 @@ output "ansible_inventory" {
     kubeshop-app ansible_host=${azurerm_public_ip.app.ip_address} private_ip=${azurerm_network_interface.app.private_ip_address}
 
     [db]
-    kubeshop-db ansible_host=${azurerm_network_interface.db.private_ip_address} private_ip=${azurerm_network_interface.db.private_ip_address}
+    kubeshop-db ansible_host=${azurerm_network_interface.db.private_ip_address} private_ip=${azurerm_network_interface.db.private_ip_address} mongo_device=${local.mongo_device_path}
 
     [db:vars]
     ansible_ssh_common_args='-o ProxyCommand="ssh -o StrictHostKeyChecking=accept-new -W %h:%p -q ${var.admin_username}@${azurerm_public_ip.app.ip_address}"'
 
     [all:vars]
     ansible_user=${var.admin_username}
+    kubeshop_environment=${var.environment}
   EOT
 }

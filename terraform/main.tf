@@ -25,7 +25,12 @@
 # ==========================================================
 
 locals {
-  name = var.project_name
+  # Nomes por ambiente: kubeshop-dev-*, kubeshop-homolog-*, kubeshop-prod-*.
+  name = "${var.project_name}-${var.environment}"
+
+  # Sufixo curto para a conta de backups (nome global de até 24 caracteres).
+  env_short      = { dev = "dev", homolog = "hml", prod = "prd" }[var.environment]
+  backup_account = "${var.backup_storage_account}${local.env_short}"
 
   tags = {
     projeto        = var.project_name
@@ -317,12 +322,16 @@ resource "azurerm_network_interface_application_security_group_association" "db"
 }
 
 resource "azurerm_linux_virtual_machine" "app" {
-  name                = "${local.name}-app"
+  # Parâmetro instance_name do pipeline. O Azure não renomeia VMs: trocar
+  # o nome recria a VM da aplicação (que não guarda dados).
+  name                = var.instance_name
   location            = azurerm_resource_group.main.location
   resource_group_name = azurerm_resource_group.main.name
-  size                = var.app_vm_size
-  admin_username      = var.admin_username
-  tags                = merge(local.tags, { funcao = "aplicacao" })
+  # Parâmetro instance_type do pipeline: o Azure redimensiona a VM no
+  # lugar (reinicia), sem recriar.
+  size           = var.instance_type
+  admin_username = var.admin_username
+  tags           = merge(local.tags, { funcao = "aplicacao" })
 
   network_interface_ids           = [azurerm_network_interface.app.id]
   disable_password_authentication = true
@@ -350,7 +359,7 @@ resource "azurerm_linux_virtual_machine" "app" {
 }
 
 resource "azurerm_linux_virtual_machine" "db" {
-  name                = "${local.name}-db"
+  name                = "${var.instance_name}-db"
   location            = azurerm_resource_group.main.location
   resource_group_name = azurerm_resource_group.main.name
   size                = var.db_vm_size
@@ -426,7 +435,7 @@ resource "azurerm_virtual_machine_data_disk_attachment" "mongo_data" {
 #trivy:ignore:AVD-AZU-0060
 #trivy:ignore:AVD-AZU-0061
 resource "azurerm_storage_account" "backups" {
-  name                     = var.backup_storage_account
+  name                     = local.backup_account
   location                 = azurerm_resource_group.main.location
   resource_group_name      = azurerm_resource_group.main.name
   account_tier             = "Standard"

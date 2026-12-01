@@ -1,5 +1,5 @@
 # Gerenciado pelo Ansible (KubeShop) - não edite na VM.
-# Versão: {{ kubeshop_version }}
+# Versão: {{ app_version }} · ambiente: {{ kubeshop_environment | default('prod') }}
 name: kubeshop
 
 services:
@@ -11,7 +11,7 @@ services:
 {% endif %}
     restart: unless-stopped
     environment:
-      APP_VERSION: "{{ kubeshop_version }}"
+      APP_VERSION: "{{ app_version }}"
       # Endereço PRIVADO da VM do banco (REQ-03).
       MONGO_HOST: "{{ db_private_ip }}"
       MONGO_PORT: "{{ mongo_port }}"

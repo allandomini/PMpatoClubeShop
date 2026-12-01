@@ -32,6 +32,10 @@ inputs:
   location:
     required: false
     default: brazilsouth
+  environment:
+    description: dev, homolog ou prod (define o arquivo de estado).
+    required: false
+    default: prod
   ssh-public-key:
     required: true
   admin-cidrs:
@@ -58,8 +62,10 @@ runs:
         SSH_PUBLIC_KEY: ${{ inputs.ssh-public-key }}
         ADMIN_CIDRS: ${{ inputs.admin-cidrs }}
         BACKUP_ACCOUNT: ${{ inputs.backup-storage-account }}
+        ENVIRONMENT: ${{ inputs.environment }}
       run: |
         set -euo pipefail
+        case "${ENVIRONMENT}" in dev|homolog|prod) ;; *) echo "::error::environment inválido: ${ENVIRONMENT}"; exit 1 ;; esac
         echo "::add-mask::${CLIENT_SECRET}"
         {
           echo "TF_IN_AUTOMATION=1"
@@ -73,6 +79,7 @@ runs:
           echo "TF_VAR_ssh_public_key=${SSH_PUBLIC_KEY}"
           echo "TF_VAR_admin_cidrs=${ADMIN_CIDRS}"
           echo "TF_VAR_backup_storage_account=${BACKUP_ACCOUNT}"
+          echo "TF_VAR_environment=${ENVIRONMENT}"
         } >> "$GITHUB_ENV"
 
     - name: Login no Azure CLI
@@ -98,11 +105,13 @@ runs:
         STATE_RG: ${{ inputs.state-resource-group }}
         STATE_ACCOUNT: ${{ inputs.state-storage-account }}
         STATE_CONTAINER: ${{ inputs.state-container }}
+        ENVIRONMENT: ${{ inputs.environment }}
       run: |
         set -euo pipefail
         cat > backend.hcl <<HCL
         resource_group_name  = "${STATE_RG}"
         storage_account_name = "${STATE_ACCOUNT}"
         container_name       = "${STATE_CONTAINER}"
+        key                  = "kubeshop-${ENVIRONMENT}.tfstate"
         HCL
-        terraform init -backend-config=backend.hcl -no-color
+        terraform init -reconfigure -backend-config=backend.hcl -no-color

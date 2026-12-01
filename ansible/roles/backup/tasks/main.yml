@@ -31,7 +31,7 @@
   ansible.builtin.debug:
     msg: >-
       KUBESHOP_BACKUP_SAS_URL não definido: os backups ficarão apenas
-      no volume de dados da VM. Defina-o para enviar cópias ao contêiner do Blob Storage.
+      no volume de dados da VM. Defina-o para enviar cópias ao Blob Storage.
   when: backup_sas_url | length == 0
 
 - name: Instala os scripts de backup e restauração

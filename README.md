@@ -7,17 +7,18 @@ Loja fictícia da Zibiska Korp: frontend React servido pelo Nginx, API Node.js/E
 ## Sumário
 
 1. [Arquitetura](#arquitetura)
-2. [Estrutura do repositório](#estrutura-do-repositório)
-3. [Execução local](#execução-local)
-4. [Implantação no Azure](#implantação-no-azure)
-5. [Pipelines de infraestrutura (GitHub Actions)](#pipelines-de-infraestrutura-github-actions)
-6. [Operação do dia a dia](#operação-do-dia-a-dia)
-7. [Ações que removem recursos ou dados](#ações-que-removem-recursos-ou-dados)
-8. [Integração com o CI/CD da aplicação](#integração-com-o-cicd-da-aplicação)
-9. [Decisões técnicas](#decisões-técnicas)
-10. [Estimativa de custos](#estimativa-de-custos)
-11. [Limitações conhecidas](#limitações-conhecidas)
-12. [Diagnóstico de falhas comuns](#diagnóstico-de-falhas-comuns)
+2. [Parâmetros do pipeline](#parâmetros-do-pipeline)
+3. [Estrutura do repositório](#estrutura-do-repositório)
+4. [Execução local](#execução-local)
+5. [Implantação no Azure](#implantação-no-azure)
+6. [Pipelines de infraestrutura (GitHub Actions)](#pipelines-de-infraestrutura-github-actions)
+7. [Operação do dia a dia](#operação-do-dia-a-dia)
+8. [Ações que removem recursos ou dados](#ações-que-removem-recursos-ou-dados)
+9. [Integração com o CI/CD da aplicação](#integração-com-o-cicd-da-aplicação)
+10. [Decisões técnicas](#decisões-técnicas)
+11. [Estimativa de custos](#estimativa-de-custos)
+12. [Limitações conhecidas](#limitações-conhecidas)
+13. [Diagnóstico de falhas comuns](#diagnóstico-de-falhas-comuns)
 
 ---
 
@@ -58,6 +59,32 @@ Fluxo da loja: o navegador acessa `http://IP_PUBLICO/`. O Nginx entrega o React 
 | REQ-03 Rede privada | O NSG do banco aceita a porta 27017 **apenas** do grupo de segurança da app e nega o restante do tráfego interno da VNet |
 | REQ-04 Acessos | SSH só por chave, a partir de `admin_cidrs`; o banco só é alcançado passando pela VM da app; segredos em variáveis de ambiente, com `no_log` |
 | REQ-05 Persistência | Dados em disco gerenciado separado da VM (`prevent_destroy`), backups diários e cópia no Blob Storage |
+
+## Parâmetros do pipeline
+
+Os parâmetros do enunciado aparecem no **Run workflow** do **Infra - operar** e mudam de fato a infraestrutura ou a configuração:
+
+| Parâmetro | Exemplo | Quem usa | Efeito |
+|---|---|---|---|
+| `environment` | `dev` / `homolog` / `prod` | Terraform | Nomes e tags (`kubeshop-<ambiente>-*`), arquivo de estado próprio (`kubeshop-<ambiente>.tfstate`) e conta de backups própria |
+| `instance_name` | `vm-pm04` | Terraform | Nome da VM da aplicação; a do banco vira `<nome>-db`. O Azure não renomeia VMs: trocar o nome recria as VMs (o disco de dados é preservado) |
+| `instance_type` | `Standard_B2s` → `Standard_B2ms` | Terraform | Tamanho da VM da aplicação; o Azure redimensiona a **mesma** VM (reinicia, não recria) |
+| `docker_image` | `ghcr.io/allandomini/kubeshop` | Ansible | Prefixo das imagens `<prefixo>-api:<tag>` e `-web:<tag>` (validado); vazio = constrói na VM |
+| `docker_tag` | `1.0.0` → `1.0.1` | Ansible | Versão das imagens; trocar a tag atualiza só os containers afetados |
+| `update_os` | `true` / `false` | Ansible | Aplica ou não `apt upgrade` |
+| `extra_packages` | `htop,tree` | Ansible | Instala pacotes adicionais (nomes validados) |
+
+As imagens com tag explícita são publicadas pelo workflow **Imagens - publicar** em `ghcr.io/<dono>/kubeshop-api` e `kubeshop-web`.
+
+### Cenários de teste do enunciado
+
+| Cenário | Execução | O que mostrar |
+|---|---|---|
+| 1. Criação | **Infra - operar → `provisionar`** com `environment=dev`, `instance_type=Standard_B2s`, `docker_tag=1.0.0`, `update_os=false`, `extra_packages=htop` | `Apply complete!`, `PLAY RECAP` sem falhas, loja em `store_url` |
+| 2. Atualização | `provisionar` com `instance_type=Standard_B2ms`, `docker_tag=1.0.1`, `update_os=true`, `extra_packages=htop,tree` | plano com `0 to destroy`; Ansible com `changed>0`; `/api/info` mostra `1.0.1`; pedidos preservados |
+| 3. Reexecução | `provisionar` com os mesmos parâmetros do cenário 2 | `No changes` no Terraform e `changed=0` no Ansible |
+
+Os cenários do Ansible já foram executados de verdade em VMs Ubuntu simuladas (veja [VALIDAÇÃO.md](VALIDAÇÃO.md)).
 
 ## Estrutura do repositório
 

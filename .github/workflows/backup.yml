@@ -28,6 +28,11 @@ on:
           - listar
           - verificar
           - restaurar
+      environment:
+        description: "Ambiente"
+        type: choice
+        default: prod
+        options: [dev, homolog, prod]
       origem:
         description: De onde restaurar
         type: choice
@@ -48,12 +53,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: kubeshop-infra-producao
+  group: kubeshop-infra-${{ inputs.environment || 'prod' }}
   cancel-in-progress: false
 
 env:
   ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
   ACAO: ${{ inputs.acao || 'verificar' }}
+  KS_ENVIRONMENT: ${{ inputs.environment || 'prod' }}
 
 jobs:
   rotina:
@@ -84,6 +90,7 @@ jobs:
           state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
           location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
+          environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
           backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
@@ -93,6 +100,8 @@ jobs:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           mongo-root-password: ${{ secrets.KUBESHOP_MONGO_ROOT_PASSWORD }}
           mongo-app-password: ${{ secrets.KUBESHOP_MONGO_APP_PASSWORD }}
+          registry-user: ${{ vars.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
 
       - name: Executa backup.yml (${{ env.ACAO }})
         working-directory: ansible

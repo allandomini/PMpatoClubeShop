@@ -33,6 +33,7 @@
 #   resource_group_name  = "kubeshop-tfstate-rg"
 #   storage_account_name = "<CONTA_UNICA>"
 #   container_name       = "tfstate"
+#   key                  = "kubeshop-prod.tfstate"   # um estado por ambiente
 #
 #   terraform init -backend-config=backend.hcl
 #
@@ -41,7 +42,8 @@
 
 terraform {
   backend "azurerm" {
-    key              = "kubeshop.tfstate"
+    # Sobrescrito por ambiente: -backend-config="key=kubeshop-<ambiente>.tfstate".
+    key              = "kubeshop-prod.tfstate"
     use_azuread_auth = true
   }
 }

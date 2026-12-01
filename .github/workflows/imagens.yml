@@ -1,0 +1,80 @@
+# ==========================================================
+# KubeShop - Publicação das imagens da aplicação (GHCR)
+#
+# Constrói e publica, com tag explícita:
+#   ghcr.io/<dono>/kubeshop-api:<tag>
+#   ghcr.io/<dono>/kubeshop-web:<tag>
+#
+# O pipeline de infraestrutura usa essas imagens com os parâmetros
+# docker_image = ghcr.io/<dono>/kubeshop e docker_tag = <tag>.
+#
+# As imagens nascem privadas no GHCR. Para a VM baixar sem login, torne
+# os dois pacotes públicos (GitHub → Packages → Package settings →
+# Change visibility) ou cadastre REGISTRY_USER e REGISTRY_TOKEN.
+# ==========================================================
+name: Imagens - publicar
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag das imagens (ex.: 1.0.0)"
+        type: string
+        required: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publicar:
+    name: Constrói e publica kubeshop-api e kubeshop-web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Define a tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${REF_NAME#v}}"
+          if [[ ! "${tag}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$ ]]; then
+            echo "::error::Tag inválida: ${tag}"; exit 1
+          fi
+          owner="$(tr '[:upper:]' '[:lower:]' <<< "${GITHUB_REPOSITORY_OWNER}")"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prefix=ghcr.io/${owner}/kubeshop" >> "$GITHUB_OUTPUT"
+
+      - name: Login no GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "${TOKEN}" | docker login ghcr.io --username "${ACTOR}" --password-stdin
+
+      - name: Constrói e publica
+        env:
+          PREFIX: ${{ steps.tag.outputs.prefix }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for app in api:backend web:frontend; do
+            name="${app%%:*}"; dir="${app#*:}"
+            docker build \
+              --label "org.opencontainers.image.source=${SOURCE}" \
+              --label "org.opencontainers.image.version=${TAG}" \
+              -t "${PREFIX}-${name}:${TAG}" "aplicativos/${dir}"
+            docker push "${PREFIX}-${name}:${TAG}"
+          done
+          {
+            echo "## Imagens publicadas"
+            echo "- \`${PREFIX}-api:${TAG}\`"
+            echo "- \`${PREFIX}-web:${TAG}\`"
+            echo ""
+            echo "Use no Infra - operar: docker_image = \`${PREFIX}\`, docker_tag = \`${TAG}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
