@@ -1,7 +1,7 @@
 # ==========================================================
 # Ação composta: prepara o Ansible para operar as VMs
 #
-# Requer a ação preparar-aws antes (Terraform inicializado).
+# Requer a ação preparar-azure antes (Terraform inicializado).
 #
 # - Instala o ansible-core em versão fixa.
 # - Carrega a chave SSH em um ssh-agent (nunca grava em disco).
@@ -69,6 +69,11 @@ runs:
         set -euo pipefail
         terraform -chdir=terraform output -raw ansible_inventory > ansible/inventory.local.ini
 
+        sas_url="$(terraform -chdir=terraform output -raw backup_sas_url)"
+        # Mascara a URL inteira e também só o token SAS (parte depois do "?").
+        echo "::add-mask::${sas_url}"
+        echo "::add-mask::${sas_url#*\?}"
+
         # Parâmetros do pipeline (KS_*) num arquivo JSON de variáveis extras:
         # jq monta o JSON, então nenhum valor é interpretado pelo shell.
         params="${RUNNER_TEMP}/kubeshop-params.json"
@@ -85,6 +90,7 @@ runs:
         {
           echo "KUBESHOP_MONGO_ROOT_PASSWORD=${ROOT_PW}"
           echo "KUBESHOP_MONGO_APP_PASSWORD=${APP_PW}"
+          echo "KUBESHOP_BACKUP_SAS_URL=${sas_url}"
           echo "KUBESHOP_PARAMS_FILE=${params}"
           echo "KUBESHOP_REGISTRY_USER=${REG_USER}"
           echo "KUBESHOP_REGISTRY_TOKEN=${REG_TOKEN}"

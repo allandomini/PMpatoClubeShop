@@ -1,5 +1,5 @@
 # ==========================================================
-# KubeShop - Pipeline de infraestrutura (AWS)
+# KubeShop - Pipeline de infraestrutura (Microsoft Azure)
 #
 # Actions → "Infra - operar" → Run workflow → escolha a ação:
 #
@@ -44,9 +44,9 @@ on:
         type: string
         default: vm-kubeshop
       instance_type:
-        description: "Tipo da VM da aplicação (ex.: t3.micro, t3.small)"
+        description: "Tamanho da VM da aplicação (ex.: Standard_B2s, Standard_B2ms)"
         type: string
-        default: t3.micro
+        default: Standard_B2s
       docker_image:
         description: "Prefixo das imagens (ex.: ghcr.io/allandomini/kubeshop); vazio = constrói na VM"
         type: string
@@ -88,9 +88,9 @@ on:
         type: string
         default: vm-kubeshop
       instance_type:
-        description: "Tipo da VM da aplicação (ex.: t3.micro, t3.small)"
+        description: "Tamanho da VM da aplicação (ex.: Standard_B2s, Standard_B2ms)"
         type: string
-        default: t3.micro
+        default: Standard_B2s
       docker_image:
         description: "Prefixo das imagens (ex.: ghcr.io/allandomini/kubeshop); vazio = constrói na VM"
         type: string
@@ -112,7 +112,7 @@ permissions:
   contents: read
 
 # Nunca duas operações ao mesmo tempo no mesmo ambiente. O estado do
-# Terraform também tem trava nativa (use_lockfile no S3), mas a fila evita
+# Terraform também tem trava nativa (lease do Blob), mas a fila evita
 # que uma execução espere ou falhe por causa de outra.
 concurrency:
   group: kubeshop-infra-${{ inputs.environment || 'prod' }}
@@ -128,7 +128,7 @@ env:
   KS_UPDATE_OS: ${{ inputs.update_os && 'true' || 'false' }}
   KS_EXTRA_PACKAGES: ${{ inputs.extra_packages }}
   TF_VAR_instance_name: ${{ inputs.instance_name || 'vm-kubeshop' }}
-  TF_VAR_instance_type: ${{ inputs.instance_type || 't3.micro' }}
+  TF_VAR_instance_type: ${{ inputs.instance_type || 'Standard_B2s' }}
 
 jobs:
   # --------------------------------------------------------
@@ -143,18 +143,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/preparar-aws
+      - uses: ./.github/actions/preparar-azure
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          state-bucket: ${{ vars.TFSTATE_BUCKET }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          state-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+          location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
           environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
-          backup-bucket-prefix: ${{ vars.BACKUP_BUCKET_PREFIX }}
-          instance-profile-name: ${{ vars.INSTANCE_PROFILE_NAME }}
+          backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
 
       - name: Validação
         working-directory: terraform
@@ -206,18 +208,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/preparar-aws
+      - uses: ./.github/actions/preparar-azure
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          state-bucket: ${{ vars.TFSTATE_BUCKET }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          state-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+          location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
           environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
-          backup-bucket-prefix: ${{ vars.BACKUP_BUCKET_PREFIX }}
-          instance-profile-name: ${{ vars.INSTANCE_PROFILE_NAME }}
+          backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
 
       # O plano aprovado não é guardado como artefato (pode conter
       # valores sensíveis). Planejamos de novo e só aplicamos se as
@@ -266,18 +270,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/preparar-aws
+      - uses: ./.github/actions/preparar-azure
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          state-bucket: ${{ vars.TFSTATE_BUCKET }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          state-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+          location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
           environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
-          backup-bucket-prefix: ${{ vars.BACKUP_BUCKET_PREFIX }}
-          instance-profile-name: ${{ vars.INSTANCE_PROFILE_NAME }}
+          backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
 
       - uses: ./.github/actions/preparar-ansible
         with:
@@ -317,18 +323,20 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      - uses: ./.github/actions/preparar-aws
+      - uses: ./.github/actions/preparar-azure
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          state-bucket: ${{ vars.TFSTATE_BUCKET }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          state-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+          location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
           environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
-          backup-bucket-prefix: ${{ vars.BACKUP_BUCKET_PREFIX }}
-          instance-profile-name: ${{ vars.INSTANCE_PROFILE_NAME }}
+          backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
 
       - uses: ./.github/actions/preparar-ansible
         with:
@@ -374,18 +382,20 @@ jobs:
         with:
           node-version: "24"
 
-      - uses: ./.github/actions/preparar-aws
+      - uses: ./.github/actions/preparar-azure
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          state-bucket: ${{ vars.TFSTATE_BUCKET }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          state-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+          location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
           environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
-          backup-bucket-prefix: ${{ vars.BACKUP_BUCKET_PREFIX }}
-          instance-profile-name: ${{ vars.INSTANCE_PROFILE_NAME }}
+          backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
 
       - uses: ./.github/actions/preparar-ansible
         with:
@@ -436,18 +446,20 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/preparar-aws
+      - uses: ./.github/actions/preparar-azure
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          state-bucket: ${{ vars.TFSTATE_BUCKET }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          state-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          state-storage-account: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          state-container: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+          location: ${{ vars.AZURE_LOCATION || 'brazilsouth' }}
           environment: ${{ env.KS_ENVIRONMENT }}
           ssh-public-key: ${{ vars.SSH_PUBLIC_KEY }}
           admin-cidrs: ${{ vars.ADMIN_CIDRS }}
-          backup-bucket-prefix: ${{ vars.BACKUP_BUCKET_PREFIX }}
-          instance-profile-name: ${{ vars.INSTANCE_PROFILE_NAME }}
+          backup-storage-account: ${{ vars.BACKUP_STORAGE_ACCOUNT }}
 
       - uses: ./.github/actions/preparar-ansible
         with:
@@ -458,22 +470,22 @@ jobs:
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
 
       # Sem backup final bem-sucedido, nada é destruído.
-      - name: Backup final (enviado ao S3)
+      - name: Backup final (enviado ao Blob Storage)
         working-directory: ansible
         run: ansible-playbook backup.yml
 
       - name: Fecha o SSH temporário (antes de remover a NSG)
         run: bash .github/scripts/acesso-ssh.sh fechar
 
-      # O volume de dados e o bucket de backups (com suas configurações)
-      # saem do estado do Terraform: continuam existindo na AWS e não são
-      # destruídos.
-      - name: Preserva o volume de dados e o bucket de backups
+      # O disco de dados, a conta de backups e o grupo de recursos que os
+      # contém saem do estado do Terraform: continuam existindo no Azure e
+      # não são destruídos.
+      - name: Preserva o disco de dados, os backups e o grupo de recursos
         working-directory: terraform
         run: |
           set -euo pipefail
           terraform state list \
-            | grep -E '^(aws_ebs_volume\.mongo_data|aws_s3_bucket(_[a-z_]+)?\.backups)$' \
+            | grep -E '^(azurerm_managed_disk\.mongo_data|azurerm_storage_account\.backups|azurerm_storage_container\.backups|azurerm_resource_group\.main)$' \
             | while read -r address; do
                 echo "Preservando: ${address}"
                 terraform state rm "${address}"
@@ -496,12 +508,12 @@ jobs:
           {
             echo "## Ambiente desativado"
             echo ""
-            echo "Destruídos: VMs, discos de sistema, rede (VPC, sub-redes, NAT Gateway, IPs elásticos, security groups) e o par de chaves."
+            echo "Destruídos: VMs, discos de sistema, rede (VNet, sub-redes, NAT Gateway, IPs públicos, NSGs)."
             echo ""
             echo "**Continuam existindo (podem gerar custo):**"
-            echo "- Volume EBS de dados \`kubeshop-${{ env.KS_ENVIRONMENT }}-mongo-data\` (cobrado por GB)"
-            echo "- Bucket S3 de backups com os dumps do MongoDB (inclui o backup final desta execução)"
-            echo "- Bucket S3 do estado do Terraform"
+            echo "- Grupo de recursos \`kubeshop-${{ env.KS_ENVIRONMENT }}-rg\`, com o disco de dados e a conta de backups"
+            echo "- Contêiner de backups com os dumps do MongoDB (inclui o backup final desta execução)"
+            echo "- Conta de armazenamento do estado do Terraform"
             echo ""
             echo "Para apagá-los, siga README → Desativação."
           } >> "$GITHUB_STEP_SUMMARY"

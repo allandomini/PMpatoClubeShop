@@ -6,6 +6,7 @@
 #
 #   KUBESHOP_MONGO_ROOT_PASSWORD   senha do administrador do MongoDB
 #   KUBESHOP_MONGO_APP_PASSWORD    senha do usuário da API
+#   KUBESHOP_BACKUP_SAS_URL        terraform output -raw backup_sas_url
 #   KUBESHOP_REGISTRY_USER/TOKEN   (opcional) login no registro de imagens privado
 #
 # As tarefas que usam esses valores têm "no_log: true".
@@ -25,6 +26,7 @@ mongo_app_username: kubeshop
 
 mongo_root_password: "{{ lookup('ansible.builtin.env', 'KUBESHOP_MONGO_ROOT_PASSWORD') }}"
 mongo_app_password: "{{ lookup('ansible.builtin.env', 'KUBESHOP_MONGO_APP_PASSWORD') }}"
+backup_sas_url: "{{ lookup('ansible.builtin.env', 'KUBESHOP_BACKUP_SAS_URL') }}"
 registry_user: "{{ lookup('ansible.builtin.env', 'KUBESHOP_REGISTRY_USER') }}"
 registry_token: "{{ lookup('ansible.builtin.env', 'KUBESHOP_REGISTRY_TOKEN') }}"
 

@@ -1,309 +1,412 @@
 # ==========================================================
-# KubeShop - Infraestrutura na AWS
+# KubeShop - Infraestrutura no Microsoft Azure
 #
 #   Internet
 #      │  80/443 (todos)   22 (somente admin_cidrs)
 #      ▼
-#   ┌──────────── VPC 10.20.0.0/16 ─────────────────────────┐
-#   │  Sub-rede pública 10.20.1.0/24                         │
-#   │   EC2 app (Nginx + React + API) .10 + IP elástico      │
-#   │      │ 27017 e 22 (somente a partir do SG da app)      │
+#   ┌──────────── VNet 10.20.0.0/16 ────────────────────────┐
+#   │  Sub-rede da app 10.20.1.0/24                          │
+#   │   VM app (Nginx + React + API)  IP privado .10         │
+#   │      │ 27017 e 22 (somente a partir do grupo "app")    │
 #   │      ▼                                                 │
 #   │  Sub-rede privada 10.20.2.0/24 (sem IP público)        │
-#   │   EC2 db (MongoDB) .10 + volume EBS de dados           │
+#   │   VM db (MongoDB) IP privado .10 + disco de dados      │
 #   │      │ saída pelo NAT Gateway (atualizações, imagens)  │
 #   └──────┼─────────────────────────────────────────────────┘
 #          ▼
-#   S3: bucket de backups (dumps diários do MongoDB)
+#   Storage Account: contêiner "backups" (cópia externa dos dumps)
 #
 # Atende: REQ-01 (2 VMs), REQ-02/03 (banco isolado na rede privada),
-# REQ-04 (SSH restrito), REQ-05 (volume de dados separado da VM).
+# REQ-04 (SSH restrito), REQ-05 (disco de dados separado da VM).
 #
-# As regras dos security groups são recursos separados para o Terraform
-# não apagar as regras temporárias de SSH que o pipeline cria para o IP
-# do runner.
+# As regras de segurança são recursos separados (e não blocos dentro
+# do NSG) para o Terraform não apagar as regras temporárias de SSH que
+# o pipeline cria para o IP do runner.
 # ==========================================================
 
 locals {
+  # Nomes por ambiente: kubeshop-dev-*, kubeshop-homolog-*, kubeshop-prod-*.
   name = "${var.project_name}-${var.environment}"
+
+  # Sufixo curto para a conta de backups (nome global de até 24 caracteres).
+  env_short      = { dev = "dev", homolog = "hml", prod = "prd" }[var.environment]
+  backup_account = "${var.backup_storage_account}${local.env_short}"
+
+  tags = {
+    projeto        = var.project_name
+    ambiente       = var.environment
+    gerenciado_por = "terraform"
+  }
 
   app_private_ip = cidrhost(var.public_subnet_cidr, 10)
   db_private_ip  = cidrhost(var.private_subnet_cidr, 10)
 
-  az = data.aws_availability_zones.available.names[0]
-
-  # Nitro: o volume aparece como NVMe; este link é estável e não depende
-  # da ordem dos discos.
-  mongo_device_path = "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${replace(aws_ebs_volume.mongo_data.id, "-", "")}"
+  # Caminho fixo do disco de dados dentro da VM (LUN 0): o Azure cria
+  # este link estável em /dev/disk/azure/scsi1.
+  mongo_device_path = "/dev/disk/azure/scsi1/lun0"
 }
 
-data "aws_availability_zones" "available" {
-  state = "available"
-}
-
-# Ubuntu 24.04 LTS oficial da Canonical.
-data "aws_ami" "ubuntu" {
-  most_recent = true
-  owners      = ["099720109477"]
-
-  filter {
-    name   = "name"
-    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
-  }
-
-  filter {
-    name   = "virtualization-type"
-    values = ["hvm"]
-  }
+resource "azurerm_resource_group" "main" {
+  name     = "${local.name}-rg"
+  location = var.location
+  tags     = local.tags
 }
 
 # ----------------------------------------------------------
 # Rede
 # ----------------------------------------------------------
 
-# Flow logs exigem um papel no IAM, que o AWS Academy não permite criar.
-#trivy:ignore:AVD-AWS-0178
-resource "aws_vpc" "main" {
-  cidr_block           = var.vpc_cidr
-  enable_dns_support   = true
-  enable_dns_hostnames = true
-  tags                 = { Name = "${local.name}-vpc" }
+resource "azurerm_virtual_network" "main" {
+  name                = "${local.name}-vnet"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  address_space       = [var.vnet_cidr]
+  tags                = local.tags
 }
 
-resource "aws_internet_gateway" "main" {
-  vpc_id = aws_vpc.main.id
-  tags   = { Name = "${local.name}-igw" }
+resource "azurerm_subnet" "public" {
+  name                 = "app"
+  resource_group_name  = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes     = [var.public_subnet_cidr]
 }
 
-resource "aws_subnet" "public" {
-  vpc_id            = aws_vpc.main.id
-  cidr_block        = var.public_subnet_cidr
-  availability_zone = local.az
-  tags              = { Name = "${local.name}-subnet-app" }
-}
+resource "azurerm_subnet" "private" {
+  name                 = "db"
+  resource_group_name  = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes     = [var.private_subnet_cidr]
 
-resource "aws_subnet" "private" {
-  vpc_id            = aws_vpc.main.id
-  cidr_block        = var.private_subnet_cidr
-  availability_zone = local.az
-  tags              = { Name = "${local.name}-subnet-db" }
-}
+  # Sem saída implícita para a internet: a saída é só pelo NAT Gateway.
+  default_outbound_access_enabled = false
 
-# Saída para a internet da sub-rede privada, sem permitir entrada.
-resource "aws_eip" "nat" {
-  domain = "vpc"
-  tags   = { Name = "${local.name}-nat-ip" }
-}
-
-resource "aws_nat_gateway" "main" {
-  allocation_id = aws_eip.nat.id
-  subnet_id     = aws_subnet.public.id
-  tags          = { Name = "${local.name}-nat" }
-
-  depends_on = [aws_internet_gateway.main]
-}
-
-resource "aws_route_table" "public" {
-  vpc_id = aws_vpc.main.id
-  tags   = { Name = "${local.name}-rt-publica" }
-
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.main.id
+  # Caminho direto e privado até o Blob Storage (backups). O firewall da
+  # conta de backups só vale para esta sub-rede por este endpoint: regras
+  # de IP não se aplicam a pedidos da mesma região do Azure.
+  service_endpoint {
+    service = "Microsoft.Storage"
   }
 }
 
-resource "aws_route_table" "private" {
-  vpc_id = aws_vpc.main.id
-  tags   = { Name = "${local.name}-rt-privada" }
-
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.main.id
-  }
+# Saída para a internet da sub-rede privada (pacotes e imagens), sem
+# permitir conexões de entrada.
+resource "azurerm_public_ip" "nat" {
+  name                = "${local.name}-nat-ip"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  allocation_method   = "Static"
+  sku                 = "Standard"
+  tags                = local.tags
 }
 
-resource "aws_route_table_association" "public" {
-  subnet_id      = aws_subnet.public.id
-  route_table_id = aws_route_table.public.id
+resource "azurerm_nat_gateway" "main" {
+  name                = "${local.name}-nat"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  sku_name            = "Standard"
+  tags                = local.tags
 }
 
-resource "aws_route_table_association" "private" {
-  subnet_id      = aws_subnet.private.id
-  route_table_id = aws_route_table.private.id
+resource "azurerm_nat_gateway_public_ip_association" "main" {
+  nat_gateway_id       = azurerm_nat_gateway.main.id
+  public_ip_address_id = azurerm_public_ip.nat.id
+}
+
+resource "azurerm_subnet_nat_gateway_association" "private" {
+  subnet_id      = azurerm_subnet.private.id
+  nat_gateway_id = azurerm_nat_gateway.main.id
+
+  depends_on = [azurerm_nat_gateway_public_ip_association.main]
 }
 
 # ----------------------------------------------------------
-# Regras de acesso (security groups)
+# Regras de acesso (Network Security Groups)
 # ----------------------------------------------------------
 
-resource "aws_security_group" "app" {
-  name        = "${local.name}-sg-app"
-  description = "VM da aplicacao: loja publica e SSH restrito"
-  vpc_id      = aws_vpc.main.id
-  tags        = { Name = "${local.name}-sg-app" }
+# Grupos de segurança de aplicação: permitem escrever as regras do banco
+# como "somente a partir da VM da aplicação", sem depender de IPs.
+resource "azurerm_application_security_group" "app" {
+  name                = "${local.name}-asg-app"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
 }
 
-resource "aws_security_group" "db" {
-  name        = "${local.name}-sg-db"
-  description = "VM do MongoDB: acesso so a partir da VM da aplicacao"
-  vpc_id      = aws_vpc.main.id
-  tags        = { Name = "${local.name}-sg-db" }
+resource "azurerm_application_security_group" "db" {
+  name                = "${local.name}-asg-db"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
 }
 
-# Loja: HTTP e HTTPS abertos ao público (intencional: é a vitrine).
-#trivy:ignore:AVD-AWS-0107
-resource "aws_vpc_security_group_ingress_rule" "app_web" {
-  for_each = toset(["80", "443"])
+resource "azurerm_network_security_group" "app" {
+  name                = "${local.name}-nsg-app"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
+}
 
-  security_group_id = aws_security_group.app.id
-  description       = "Loja KubeShop (porta ${each.key})"
-  ip_protocol       = "tcp"
-  from_port         = tonumber(each.key)
-  to_port           = tonumber(each.key)
-  cidr_ipv4         = "0.0.0.0/0"
+resource "azurerm_network_security_group" "db" {
+  name                = "${local.name}-nsg-db"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
+}
+
+resource "azurerm_subnet_network_security_group_association" "public" {
+  subnet_id                 = azurerm_subnet.public.id
+  network_security_group_id = azurerm_network_security_group.app.id
+}
+
+resource "azurerm_subnet_network_security_group_association" "private" {
+  subnet_id                 = azurerm_subnet.private.id
+  network_security_group_id = azurerm_network_security_group.db.id
+}
+
+# Loja: HTTP e HTTPS abertos ao público.
+# Intencional: é a vitrine pública da loja. Nenhuma outra porta é aberta ao mundo.
+#trivy:ignore:AVD-AZU-0047
+resource "azurerm_network_security_rule" "app_web" {
+  name                        = "permitir-http-https"
+  priority                    = 100
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_ranges     = ["80", "443"]
+  source_address_prefix       = "Internet"
+  destination_address_prefix  = "*"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = azurerm_network_security_group.app.name
+  description                 = "Loja KubeShop"
 }
 
 # SSH administrativo somente a partir das redes autorizadas.
-resource "aws_vpc_security_group_ingress_rule" "app_ssh" {
-  for_each = toset(var.admin_cidrs)
-
-  security_group_id = aws_security_group.app.id
-  description       = "SSH administrativo"
-  ip_protocol       = "tcp"
-  from_port         = 22
-  to_port           = 22
-  cidr_ipv4         = each.key
+# Prioridades 300 a 399 ficam reservadas às regras temporárias do pipeline.
+resource "azurerm_network_security_rule" "app_ssh" {
+  name                        = "permitir-ssh-admin"
+  priority                    = 200
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_range      = "22"
+  source_address_prefixes     = var.admin_cidrs
+  destination_address_prefix  = "*"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = azurerm_network_security_group.app.name
+  description                 = "SSH administrativo"
 }
 
-# Saída livre (atualizações, imagens). Intencional para VMs de aplicação.
-#trivy:ignore:AVD-AWS-0104
-resource "aws_vpc_security_group_egress_rule" "app_all" {
-  security_group_id = aws_security_group.app.id
-  description       = "Saida para a internet"
-  ip_protocol       = "-1"
-  cidr_ipv4         = "0.0.0.0/0"
+# Nega o restante do tráfego interno da VNet (a regra padrão do Azure
+# liberaria qualquer VM da rede).
+resource "azurerm_network_security_rule" "app_deny_vnet" {
+  name                        = "negar-vnet"
+  priority                    = 4000
+  direction                   = "Inbound"
+  access                      = "Deny"
+  protocol                    = "*"
+  source_port_range           = "*"
+  destination_port_range      = "*"
+  source_address_prefix       = "VirtualNetwork"
+  destination_address_prefix  = "*"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = azurerm_network_security_group.app.name
+  description                 = "Nega o tráfego interno não previsto"
 }
 
-# MongoDB: aceita conexões SOMENTE do security group da aplicação (REQ-03).
-resource "aws_vpc_security_group_ingress_rule" "db_mongo" {
-  security_group_id            = aws_security_group.db.id
-  description                  = "MongoDB a partir da VM da aplicacao"
-  ip_protocol                  = "tcp"
-  from_port                    = 27017
-  to_port                      = 27017
-  referenced_security_group_id = aws_security_group.app.id
+# MongoDB: aceita conexões SOMENTE do grupo da aplicação (REQ-03).
+resource "azurerm_network_security_rule" "db_mongo" {
+  name                                       = "permitir-mongodb-da-app"
+  priority                                   = 100
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Tcp"
+  source_port_range                          = "*"
+  destination_port_range                     = "27017"
+  source_application_security_group_ids      = [azurerm_application_security_group.app.id]
+  destination_application_security_group_ids = [azurerm_application_security_group.db.id]
+  resource_group_name                        = azurerm_resource_group.main.name
+  network_security_group_name                = azurerm_network_security_group.db.name
+  description                                = "MongoDB a partir da VM da aplicação"
 }
 
 # SSH do banco somente passando pela VM da aplicação (ProxyCommand).
-resource "aws_vpc_security_group_ingress_rule" "db_ssh" {
-  security_group_id            = aws_security_group.db.id
-  description                  = "SSH administrativo via VM da aplicacao"
-  ip_protocol                  = "tcp"
-  from_port                    = 22
-  to_port                      = 22
-  referenced_security_group_id = aws_security_group.app.id
+resource "azurerm_network_security_rule" "db_ssh" {
+  name                                       = "permitir-ssh-via-app"
+  priority                                   = 110
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Tcp"
+  source_port_range                          = "*"
+  destination_port_range                     = "22"
+  source_application_security_group_ids      = [azurerm_application_security_group.app.id]
+  destination_application_security_group_ids = [azurerm_application_security_group.db.id]
+  resource_group_name                        = azurerm_resource_group.main.name
+  network_security_group_name                = azurerm_network_security_group.db.name
+  description                                = "SSH administrativo via VM da aplicação"
 }
 
-#trivy:ignore:AVD-AWS-0104
-resource "aws_vpc_security_group_egress_rule" "db_all" {
-  security_group_id = aws_security_group.db.id
-  description       = "Saida pelo NAT Gateway"
-  ip_protocol       = "-1"
-  cidr_ipv4         = "0.0.0.0/0"
+resource "azurerm_network_security_rule" "db_deny_vnet" {
+  name                        = "negar-vnet"
+  priority                    = 4000
+  direction                   = "Inbound"
+  access                      = "Deny"
+  protocol                    = "*"
+  source_port_range           = "*"
+  destination_port_range      = "*"
+  source_address_prefix       = "VirtualNetwork"
+  destination_address_prefix  = "*"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = azurerm_network_security_group.db.name
+  description                 = "Nega o tráfego interno não previsto"
 }
 
 # ----------------------------------------------------------
 # Máquinas virtuais
 # ----------------------------------------------------------
 
-resource "aws_key_pair" "admin" {
-  key_name   = "${local.name}-admin"
-  public_key = var.ssh_public_key
+resource "azurerm_public_ip" "app" {
+  name                = "${local.name}-app-ip"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  allocation_method   = "Static"
+  sku                 = "Standard"
+  domain_name_label   = var.domain_name_label
+  tags                = local.tags
 }
 
-resource "aws_instance" "app" {
-  ami                    = data.aws_ami.ubuntu.id
-  instance_type          = var.instance_type
-  subnet_id              = aws_subnet.public.id
-  private_ip             = local.app_private_ip
-  vpc_security_group_ids = [aws_security_group.app.id]
-  key_name               = aws_key_pair.admin.key_name
+# O NSG está associado à sub-rede (e não à interface): a regra vale igual.
+# O IP público da VM da aplicação é intencional: é a entrada da loja.
+#trivy:ignore:AVD-AZU-0068
+#trivy:ignore:AVD-AZU-0076
+resource "azurerm_network_interface" "app" {
+  name                = "${local.name}-app-nic"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
 
-  # IMDSv2 obrigatório; limite 2 permite containers consultarem o metadata.
-  metadata_options {
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 2
-  }
-
-  root_block_device {
-    volume_type = "gp3"
-    volume_size = var.root_volume_gb
-    encrypted   = true
-  }
-
-  tags = { Name = var.instance_name, funcao = "aplicacao" }
-
-  lifecycle {
-    # Novas AMIs do Ubuntu não devem recriar a VM sozinhas.
-    ignore_changes = [ami]
+  ip_configuration {
+    name                          = "interna"
+    subnet_id                     = azurerm_subnet.public.id
+    private_ip_address_allocation = "Static"
+    private_ip_address            = local.app_private_ip
+    public_ip_address_id          = azurerm_public_ip.app.id
   }
 }
 
-# IP público fixo: não muda quando a VM para e liga (troca de instance_type).
-resource "aws_eip" "app" {
-  domain   = "vpc"
-  instance = aws_instance.app.id
-  tags     = { Name = "${local.name}-app-ip" }
+# O NSG está associado à sub-rede (e não à interface): a regra vale igual.
+#trivy:ignore:AVD-AZU-0068
+resource "azurerm_network_interface" "db" {
+  name                = "${local.name}-db-nic"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
 
-  depends_on = [aws_internet_gateway.main]
+  ip_configuration {
+    name                          = "interna"
+    subnet_id                     = azurerm_subnet.private.id
+    private_ip_address_allocation = "Static"
+    private_ip_address            = local.db_private_ip
+  }
 }
 
-resource "aws_instance" "db" {
-  ami                    = data.aws_ami.ubuntu.id
-  instance_type          = var.db_instance_type
-  subnet_id              = aws_subnet.private.id
-  private_ip             = local.db_private_ip
-  vpc_security_group_ids = [aws_security_group.db.id]
-  key_name               = aws_key_pair.admin.key_name
-  iam_instance_profile   = var.instance_profile_name != "" ? var.instance_profile_name : null
+resource "azurerm_network_interface_application_security_group_association" "app" {
+  network_interface_id          = azurerm_network_interface.app.id
+  application_security_group_id = azurerm_application_security_group.app.id
+}
 
-  metadata_options {
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+resource "azurerm_network_interface_application_security_group_association" "db" {
+  network_interface_id          = azurerm_network_interface.db.id
+  application_security_group_id = azurerm_application_security_group.db.id
+}
+
+resource "azurerm_linux_virtual_machine" "app" {
+  # Parâmetro instance_name do pipeline. O Azure não renomeia VMs: trocar
+  # o nome recria a VM da aplicação (que não guarda dados).
+  name                = var.instance_name
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  # Parâmetro instance_type do pipeline: o Azure redimensiona a VM no
+  # lugar (reinicia), sem recriar.
+  size           = var.instance_type
+  admin_username = var.admin_username
+  tags           = merge(local.tags, { funcao = "aplicacao" })
+
+  network_interface_ids           = [azurerm_network_interface.app.id]
+  disable_password_authentication = true
+
+  admin_ssh_key {
+    username   = var.admin_username
+    public_key = var.ssh_public_key
   }
 
-  root_block_device {
-    volume_type = "gp3"
-    volume_size = var.root_volume_gb
-    encrypted   = true
+  os_disk {
+    caching              = "ReadWrite"
+    storage_account_type = "StandardSSD_LRS"
+    disk_size_gb         = var.os_disk_gb
   }
 
-  tags = { Name = "${var.instance_name}-db", funcao = "banco" }
-
-  lifecycle {
-    ignore_changes = [ami]
+  source_image_reference {
+    publisher = "Canonical"
+    offer     = "ubuntu-24_04-lts"
+    sku       = "server"
+    version   = "latest"
   }
+
+  # Diagnóstico de inicialização (console serial) em armazenamento gerenciado.
+  boot_diagnostics {}
+}
+
+resource "azurerm_linux_virtual_machine" "db" {
+  name                = "${var.instance_name}-db"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  size                = var.db_vm_size
+  admin_username      = var.admin_username
+  tags                = merge(local.tags, { funcao = "banco" })
+
+  network_interface_ids           = [azurerm_network_interface.db.id]
+  disable_password_authentication = true
+
+  admin_ssh_key {
+    username   = var.admin_username
+    public_key = var.ssh_public_key
+  }
+
+  os_disk {
+    caching              = "ReadWrite"
+    storage_account_type = "StandardSSD_LRS"
+    disk_size_gb         = var.os_disk_gb
+  }
+
+  source_image_reference {
+    publisher = "Canonical"
+    offer     = "ubuntu-24_04-lts"
+    sku       = "server"
+    version   = "latest"
+  }
+
+  boot_diagnostics {}
 
   # A saída para a internet (apt, imagens do Docker) depende do NAT.
-  depends_on = [aws_route_table_association.private, aws_nat_gateway.main]
+  depends_on = [azurerm_subnet_nat_gateway_association.private]
 }
 
 # ----------------------------------------------------------
 # Armazenamento persistente do MongoDB
 # ----------------------------------------------------------
 
-# Volume separado da VM: os dados sobrevivem à troca ou recriação da VM
+# Disco separado da VM: os dados sobrevivem à troca ou recriação da VM
 # do banco (alteração de infraestrutura que preserva dados).
-# Criptografado com a chave gerenciada pela AWS; chave própria (KMS) custa
-# à parte e costuma ser bloqueada no AWS Academy.
-#trivy:ignore:AVD-AWS-0027
-resource "aws_ebs_volume" "mongo_data" {
-  availability_zone = local.az
-  size              = var.data_volume_gb
-  type              = "gp3"
-  encrypted         = true
-  tags              = { Name = "${local.name}-mongo-data" }
+resource "azurerm_managed_disk" "mongo_data" {
+  name                 = "${local.name}-mongo-data"
+  location             = azurerm_resource_group.main.location
+  resource_group_name  = azurerm_resource_group.main.name
+  storage_account_type = "StandardSSD_LRS"
+  create_option        = "Empty"
+  disk_size_gb         = var.mongo_data_disk_gb
+  tags                 = merge(local.tags, { funcao = "dados-mongodb" })
 
   lifecycle {
     # Impede a remoção acidental dos dados. A desativação completa
@@ -312,20 +415,53 @@ resource "aws_ebs_volume" "mongo_data" {
   }
 }
 
-resource "aws_volume_attachment" "mongo_data" {
-  device_name = "/dev/sdf"
-  volume_id   = aws_ebs_volume.mongo_data.id
-  instance_id = aws_instance.db.id
+resource "azurerm_virtual_machine_data_disk_attachment" "mongo_data" {
+  managed_disk_id    = azurerm_managed_disk.mongo_data.id
+  virtual_machine_id = azurerm_linux_virtual_machine.db.id
+  lun                = 0
+  caching            = "ReadOnly"
 }
 
 # ----------------------------------------------------------
-# Backups lógicos (mongodump) no S3
+# Backups lógicos (mongodump) no Blob Storage
 # ----------------------------------------------------------
 
-# Logs de acesso e réplica entre regiões ficam de fora por custo e escopo.
-#trivy:ignore:AVD-AWS-0089
-resource "aws_s3_bucket" "backups" {
-  bucket = "${var.backup_bucket_prefix}-${var.environment}"
+# Achados aceitos de propósito, por custo e escopo: sem logs de acesso
+# (0057), sem replicação geográfica (0058), sem chave própria (0060) e sem
+# criptografia dupla (0061). Os dados já são criptografados pelo Azure e os
+# dumps contêm só pedidos fictícios. Veja README → Limitações.
+#trivy:ignore:AVD-AZU-0057
+#trivy:ignore:AVD-AZU-0058
+#trivy:ignore:AVD-AZU-0060
+#trivy:ignore:AVD-AZU-0061
+resource "azurerm_storage_account" "backups" {
+  name                     = local.backup_account
+  location                 = azurerm_resource_group.main.location
+  resource_group_name      = azurerm_resource_group.main.name
+  account_tier             = "Standard"
+  account_replication_type = "LRS"
+  account_kind             = "StorageV2"
+  min_tls_version          = "TLS1_2"
+  tags                     = local.tags
+
+  allow_nested_items_to_be_public = false
+
+  # Só a sub-rede do banco (pelo service endpoint Microsoft.Storage) e os
+  # IPs listados em backup_allowed_ips acessam a conta. Um token SAS vazado
+  # não serve a quem está fora dessa lista.
+  network_rules {
+    default_action             = "Deny"
+    virtual_network_subnet_ids = [azurerm_subnet.private.id]
+    ip_rules                   = var.backup_allowed_ips
+    bypass                     = ["AzureServices"]
+  }
+
+  blob_properties {
+    # Recupera dumps apagados ou sobrescritos por engano.
+    delete_retention_policy {
+      days = var.backup_retention_days
+    }
+  }
 
   lifecycle {
     # Os dumps são a cópia externa dos dados: não podem sumir por engano.
@@ -333,64 +469,30 @@ resource "aws_s3_bucket" "backups" {
   }
 }
 
-resource "aws_s3_bucket_public_access_block" "backups" {
-  bucket                  = aws_s3_bucket.backups.id
-  block_public_acls       = true
-  ignore_public_acls      = true
-  block_public_policy     = true
-  restrict_public_buckets = true
+resource "azurerm_storage_container" "backups" {
+  name                  = var.backup_container_name
+  storage_account_id    = azurerm_storage_account.backups.id
+  container_access_type = "private"
 }
 
-resource "aws_s3_bucket_versioning" "backups" {
-  bucket = aws_s3_bucket.backups.id
-  versioning_configuration {
-    status = "Enabled"
+# Link SAS (assinatura de acesso compartilhado) usado pela VM do banco
+# para enviar e baixar dumps. Evita configurar identidades dentro da VM.
+# Dá acesso apenas a este contêiner, não permite apagar e vence na data
+# de backup_sas_expiry. É um segredo: sai só como output "sensitive".
+data "azurerm_storage_account_blob_container_sas" "backups" {
+  connection_string = azurerm_storage_account.backups.primary_connection_string
+  container_name    = azurerm_storage_container.backups.name
+  https_only        = true
+
+  start  = var.backup_sas_start
+  expiry = var.backup_sas_expiry
+
+  permissions {
+    read   = true
+    add    = true
+    create = true
+    write  = true
+    delete = false
+    list   = true
   }
-}
-
-# SSE-S3 (AES-256 com chave da AWS); KMS próprio fica de fora pelo mesmo motivo do EBS.
-#trivy:ignore:AVD-AWS-0132
-resource "aws_s3_bucket_server_side_encryption_configuration" "backups" {
-  bucket = aws_s3_bucket.backups.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_lifecycle_configuration" "backups" {
-  bucket = aws_s3_bucket.backups.id
-
-  rule {
-    id     = "retencao-dos-dumps"
-    status = "Enabled"
-    filter {}
-
-    expiration {
-      days = var.backup_retention_days
-    }
-
-    noncurrent_version_expiration {
-      noncurrent_days = 7
-    }
-  }
-}
-
-# Nega qualquer acesso sem TLS ao bucket.
-resource "aws_s3_bucket_policy" "backups" {
-  bucket = aws_s3_bucket.backups.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Sid       = "SomenteHTTPS"
-      Effect    = "Deny"
-      Principal = "*"
-      Action    = "s3:*"
-      Resource  = [aws_s3_bucket.backups.arn, "${aws_s3_bucket.backups.arn}/*"]
-      Condition = { Bool = { "aws:SecureTransport" = "false" } }
-    }]
-  })
-
-  depends_on = [aws_s3_bucket_public_access_block.backups]
 }

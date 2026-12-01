@@ -4,9 +4,9 @@
 
 db_base_dir: /opt/kubeshop-db
 
-# Volume EBS de dados. O inventário gerado pelo Terraform informa o
-# caminho estável (/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol...).
-mongo_device: /dev/nvme1n1
+# Disco gerenciado de dados (LUN 0). O inventário gerado pelo Terraform
+# informa o mesmo caminho; o Azure mantém este link estável.
+mongo_device: /dev/disk/azure/scsi1/lun0
 mongo_mount_point: /srv/mongodb
 mongo_data_dir: "{{ mongo_mount_point }}/data"
 mongo_container_name: kubeshop-mongo
@@ -17,11 +17,3 @@ backup_retention_days: 7
 # Horário em UTC (06:00 UTC = 03:00 em Brasília).
 backup_schedule: "*-*-* 06:00:00"
 backup_bucket_prefix: kubeshop-db/
-
-# Bucket S3 dos dumps e região (vêm do inventário gerado pelo Terraform).
-# Vazio = os dumps ficam só no volume de dados da VM.
-backup_bucket: ""
-aws_region: us-east-1
-# A VM do banco envia ao S3 com o AWS CLI em container, usando o perfil
-# de instância (sem chaves gravadas na VM).
-aws_cli_image: amazon/aws-cli:2.43.1
