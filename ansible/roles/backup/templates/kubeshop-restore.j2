@@ -27,20 +27,22 @@ list_local() {
   find "${BACKUP_DIR}" -maxdepth 1 -name 'kubeshop-*.archive.gz' -printf '%f\t%s bytes\n' | sort
 }
 
-# O link SAS tem o formato https://conta.blob.core.windows.net/contêiner?token
-blob_split() {
-  [[ -n "${BACKUP_SAS_URL:-}" ]] || die "BACKUP_SAS_URL não configurado"
-  blob_base="${BACKUP_SAS_URL%%\?*}"
-  blob_sas="${BACKUP_SAS_URL#*\?}"
+# AWS CLI em container, na rede do host para alcançar o metadata da
+# instância (credenciais do perfil de instância). As variáveis AWS_* só
+# são repassadas se existirem (ex.: endpoint de teste em laboratório).
+aws_cli() {
+  docker run --rm --network host \
+    -e AWS_REGION -e AWS_ENDPOINT_URL -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+    -v "${BACKUP_DIR}:/backups" "${AWS_CLI_IMAGE}" "$@"
 }
+export AWS_REGION
+
+need_bucket() { [[ -n "${BACKUP_BUCKET:-}" ]] || die "BACKUP_BUCKET não configurado"; }
 
 list_bucket() {
-  blob_split
-  # A listagem do Blob Storage é XML: <Name>prefixo/arquivo</Name>.
-  curl --fail --silent --show-error -H "x-ms-version: 2023-11-03" \
-    "${blob_base}?restype=container&comp=list&prefix=${BACKUP_BUCKET_PREFIX}&${blob_sas}" \
-    | grep -o '<Name>[^<]*</Name>' | sed -e 's#<Name>##' -e 's#</Name>##' \
-    | sed "s#^${BACKUP_BUCKET_PREFIX}##" | sort
+  need_bucket
+  # Saída do "aws s3 ls": data hora tamanho nome.
+  aws_cli s3 ls "s3://${BACKUP_BUCKET}/${BACKUP_BUCKET_PREFIX}" | awk '{print $4}' | grep -E '^kubeshop-' | sort
 }
 
 source_mode="local"
@@ -67,10 +69,9 @@ valid_name "${name}" || die "nome de dump inválido: ${name}"
 file="${BACKUP_DIR}/${name}"
 
 if [[ "${source_mode}" == "bucket" ]]; then
-  blob_split
-  log "baixando ${name} do Blob Storage"
-  curl --fail --silent --show-error --retry 3 -H "x-ms-version: 2023-11-03" \
-    -o "${file}.download" "${blob_base}/${BACKUP_BUCKET_PREFIX}${name}?${blob_sas}"
+  need_bucket
+  log "baixando ${name} do S3"
+  aws_cli s3 cp --only-show-errors "s3://${BACKUP_BUCKET}/${BACKUP_BUCKET_PREFIX}${name}" "/backups/${name}.download"
   mv "${file}.download" "${file}"
 fi
 

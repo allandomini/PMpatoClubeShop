@@ -60,7 +60,7 @@
           register: backup_local
           changed_when: false
 
-        - name: Dumps no Blob Storage
+        - name: Dumps no bucket S3
           ansible.builtin.command: /usr/local/sbin/kubeshop-restore --list-bucket
           register: backup_bucket
           changed_when: false

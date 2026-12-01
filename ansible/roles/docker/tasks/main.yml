@@ -15,12 +15,7 @@
 - name: Configura o Docker (logs com limite de tamanho)
   ansible.builtin.copy:
     dest: /etc/docker/daemon.json
-    content: |
-      {
-        "log-driver": "json-file",
-        "log-opts": { "max-size": "10m", "max-file": "5" },
-        "live-restore": true
-      }
+    content: "{{ docker_daemon_config | to_nice_json }}\n"
     owner: root
     group: root
     mode: "0644"

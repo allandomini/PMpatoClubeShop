@@ -93,6 +93,30 @@
     group: root
     mode: "0644"
 
+# docker_image e docker_tag vêm de parâmetros do pipeline e vão para o
+# compose: só passam formatos válidos de imagem e de tag.
+- name: Valida a imagem e a tag informadas
+  ansible.builtin.assert:
+    that:
+      - docker_image is match('^[a-z0-9]([a-z0-9._/:-]*[a-z0-9])?$')
+      - docker_tag is match('^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$')
+    fail_msg: "docker_image ou docker_tag em formato inválido."
+    quiet: true
+  when: app_use_registry_images
+
+# Registro privado (ex.: GHCR): login só quando o pipeline informa
+# KUBESHOP_REGISTRY_USER e KUBESHOP_REGISTRY_TOKEN. Imagens públicas não precisam.
+- name: Faz login no registro de imagens
+  ansible.builtin.command:
+    # Primeiro trecho com "." ou ":" é o host do registro; sem isso é o Docker Hub.
+    cmd: >-
+      docker login {{ docker_image.split('/')[0] if ('.' in docker_image.split('/')[0] or ':' in docker_image.split('/')[0]) else '' }}
+      --username {{ registry_user }} --password-stdin
+    stdin: "{{ registry_token }}"
+  when: app_use_registry_images and registry_token | length > 0
+  changed_when: false
+  no_log: true
+
 - name: Constrói (se necessário) e sobe a aplicação
   ansible.builtin.command:
     cmd: >-
@@ -107,7 +131,8 @@
   ansible.builtin.shell: |
     set -o pipefail
     cd {{ app_base_dir }}/releases
-    ls -1t | grep -vx "{{ kubeshop_version }}" | tail -n +3 | xargs -r rm -rf --
+    # grep sai com 1 quando não há outra versão: não é erro.
+    ls -1t | { grep -vx "{{ kubeshop_version }}" || true; } | tail -n +3 | xargs -r rm -rf --
   args:
     executable: /bin/bash
   changed_when: false

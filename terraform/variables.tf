@@ -1,29 +1,62 @@
 # ==========================================================
 # KubeShop - Variáveis do Terraform
 #
-# Valores da conta ficam em terraform.tfvars (ignorado pelo Git);
-# veja terraform.tfvars.example. Nenhuma chave ou senha entra aqui:
-# as credenciais do Azure vêm do "az login" ou de ARM_*.
+# As quatro primeiras são os parâmetros do pipeline exigidos pelo
+# enunciado (environment, instance_name, instance_type). Valores da
+# conta ficam em terraform.tfvars (ignorado pelo Git).
 # ==========================================================
+
+# ----------------------------------------------------------
+# Parâmetros do pipeline
+# ----------------------------------------------------------
+
+variable "environment" {
+  description = "Ambiente de destino. Define nomes, tags e o arquivo de estado (um estado por ambiente)."
+  type        = string
+  default     = "prod"
+
+  validation {
+    condition     = contains(["dev", "homolog", "prod"], var.environment)
+    error_message = "Use dev, homolog ou prod."
+  }
+}
+
+variable "instance_name" {
+  description = "Nome da VM da aplicação (a do banco recebe o sufixo -db). É só uma tag: trocar não recria a VM."
+  type        = string
+  default     = "vm-kubeshop"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,40}[a-z0-9]$", var.instance_name))
+    error_message = "Use de 3 a 42 caracteres: letras minúsculas, números e hífen, começando por letra."
+  }
+}
+
+variable "instance_type" {
+  description = "Tipo da VM da aplicação. Trocar o tipo para e liga a mesma VM (atualização no lugar, sem recriar); o IP elástico continua o mesmo."
+  type        = string
+  default     = "t3.micro"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.instance_type))
+    error_message = "Informe um tipo de instância EC2, como t3.micro ou t3.small."
+  }
+}
 
 # ----------------------------------------------------------
 # Conta e localização
 # ----------------------------------------------------------
 
-variable "subscription_id" {
-  description = "ID da assinatura (subscription) do Azure."
+variable "region" {
+  description = "Região AWS. O AWS Academy (Learner Lab) permite us-east-1 e us-west-2."
   type        = string
-
-  validation {
-    condition     = can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", var.subscription_id))
-    error_message = "Informe o ID da assinatura no formato GUID (az account show --query id -o tsv)."
-  }
+  default     = "us-east-1"
 }
 
-variable "location" {
-  description = "Região do Azure. brazilsouth (São Paulo) reduz a latência para o público brasileiro; eastus2 tem VMs cerca de 38% mais baratas."
+variable "instance_profile_name" {
+  description = "Perfil de instância da VM do banco (permite enviar backups ao S3 sem chaves). No AWS Academy já existe 'LabInstanceProfile'; vazio = nenhum."
   type        = string
-  default     = "brazilsouth"
+  default     = "LabInstanceProfile"
 }
 
 # ----------------------------------------------------------
@@ -31,7 +64,7 @@ variable "location" {
 # ----------------------------------------------------------
 
 variable "ssh_public_key" {
-  description = "Chave SSH pública (conteúdo) autorizada no usuário 'ubuntu' das VMs. Aceita RSA (2048+) e ed25519."
+  description = "Chave SSH pública (conteúdo) autorizada no usuário 'ubuntu' das VMs."
   type        = string
 }
 
@@ -40,8 +73,8 @@ variable "admin_cidrs" {
   type        = list(string)
 
   validation {
-    condition     = length(var.admin_cidrs) > 0 && !contains(var.admin_cidrs, "0.0.0.0/0") && !contains(var.admin_cidrs, "*")
-    error_message = "Informe ao menos um CIDR administrativo e não use 0.0.0.0/0 nem *."
+    condition     = length(var.admin_cidrs) > 0 && !contains(var.admin_cidrs, "0.0.0.0/0")
+    error_message = "Informe ao menos um CIDR administrativo e não use 0.0.0.0/0."
   }
 
   validation {
@@ -51,17 +84,17 @@ variable "admin_cidrs" {
 }
 
 # ----------------------------------------------------------
-# Rede
+# Rede e dimensionamento
 # ----------------------------------------------------------
 
-variable "vnet_cidr" {
-  description = "Faixa de endereços da rede virtual (VNet)."
+variable "vpc_cidr" {
+  description = "Faixa de endereços da VPC."
   type        = string
   default     = "10.20.0.0/16"
 }
 
 variable "public_subnet_cidr" {
-  description = "Sub-rede da VM da aplicação (recebe o IP público)."
+  description = "Sub-rede pública da VM da aplicação."
   type        = string
   default     = "10.20.1.0/24"
 }
@@ -72,117 +105,53 @@ variable "private_subnet_cidr" {
   default     = "10.20.2.0/24"
 }
 
-variable "domain_name_label" {
-  description = "Prefixo DNS gratuito do IP público (<label>.<região>.cloudapp.azure.com). Precisa ser único na região; vazio = só o IP."
+variable "db_instance_type" {
+  description = "Tipo da VM do MongoDB. t3.small (2 GB) dá folga ao cache do MongoDB."
   type        = string
-  default     = null
+  default     = "t3.small"
+
+  # O caminho estável do volume (/dev/disk/by-id/nvme-...) só existe em
+  # instâncias Nitro; t1/t2/m1-m3/c1/c3 usam outro nome de dispositivo.
+  validation {
+    condition     = !can(regex("^(t1|t2|m1|m2|m3|c1|c3|r3|i2)\\.", var.db_instance_type))
+    error_message = "Use um tipo Nitro (ex.: t3.small, t3a.small, m5.large)."
+  }
 }
 
-# ----------------------------------------------------------
-# Máquinas virtuais
-# ----------------------------------------------------------
-
-variable "app_vm_size" {
-  description = "Tamanho da VM da aplicação. Standard_B2s: 2 vCPU e 4 GB, folga para construir as imagens na própria VM. Standard_B1ms (2 GB) funciona se as imagens vierem de um registro."
-  type        = string
-  default     = "Standard_B2s"
-}
-
-variable "db_vm_size" {
-  description = "Tamanho da VM do MongoDB. Standard_B2s: 2 vCPU e 4 GB (o MongoDB usa cerca de metade da RAM para cache)."
-  type        = string
-  default     = "Standard_B2s"
-}
-
-variable "admin_username" {
-  description = "Usuário administrador das VMs (acesso só por chave SSH, com sudo sem senha)."
-  type        = string
-  default     = "ubuntu"
-}
-
-variable "os_disk_gb" {
-  description = "Tamanho do disco de sistema de cada VM (a imagem do Ubuntu tem 30 GB)."
+variable "root_volume_gb" {
+  description = "Disco de sistema de cada VM (gp3)."
   type        = number
-  default     = 30
-
-  validation {
-    condition     = var.os_disk_gb >= 30
-    error_message = "O disco de sistema precisa ter pelo menos 30 GB."
-  }
+  default     = 20
 }
 
-# ----------------------------------------------------------
-# Dados e backups
-# ----------------------------------------------------------
-
-variable "mongo_data_disk_gb" {
-  description = "Tamanho do disco gerenciado dedicado aos dados do MongoDB (Standard SSD)."
+variable "data_volume_gb" {
+  description = "Volume EBS dedicado aos dados do MongoDB (gp3, criptografado)."
   type        = number
-  default     = 64
-
-  validation {
-    condition     = var.mongo_data_disk_gb >= 4
-    error_message = "O disco de dados precisa ter pelo menos 4 GB."
-  }
+  default     = 20
 }
 
-variable "backup_storage_account" {
-  description = "Nome da conta de armazenamento dos dumps do MongoDB: 3 a 24 letras minúsculas e números, único em todo o Azure."
+# ----------------------------------------------------------
+# Backups
+# ----------------------------------------------------------
+
+variable "backup_bucket_prefix" {
+  description = "Prefixo do bucket S3 dos dumps; o nome final é <prefixo>-<ambiente> e precisa ser único em toda a AWS."
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9]{3,24}$", var.backup_storage_account))
-    error_message = "Use de 3 a 24 caracteres, só letras minúsculas e números."
-  }
-}
-
-variable "backup_container_name" {
-  description = "Nome do contêiner que recebe os dumps."
-  type        = string
-  default     = "backups"
-}
-
-variable "backup_allowed_ips" {
-  description = "IPs públicos extras (além da sub-rede do banco) autorizados a acessar a conta de backups, ex.: o IP de quem baixa dumps à mão. Só IPs, não CIDRs /31 ou menores."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for ip in var.backup_allowed_ips : can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", ip))])
-    error_message = "Informe endereços IPv4 simples, como 203.0.113.10."
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{1,50}[a-z0-9]$", var.backup_bucket_prefix))
+    error_message = "Use de 3 a 52 caracteres: letras minúsculas, números e hífen."
   }
 }
 
 variable "backup_retention_days" {
-  description = "Dias de recuperação (soft delete) dos dumps apagados ou sobrescritos no contêiner."
+  description = "Dias que os dumps ficam no S3 antes de serem apagados automaticamente."
   type        = number
-  default     = 7
+  default     = 30
 }
-
-variable "backup_sas_start" {
-  description = "Início de validade (RFC 3339) do link SAS usado pela VM do banco para enviar e baixar backups."
-  type        = string
-  default     = "2026-11-01T00:00:00Z"
-}
-
-variable "backup_sas_expiry" {
-  description = "Fim de validade (RFC 3339) do link SAS. Antes de vencer, altere este valor e rode o pipeline para renovar."
-  type        = string
-  default     = "2027-11-01T00:00:00Z"
-}
-
-# ----------------------------------------------------------
-# Identificação
-# ----------------------------------------------------------
 
 variable "project_name" {
   description = "Prefixo dos nomes dos recursos."
   type        = string
   default     = "kubeshop"
-}
-
-variable "environment" {
-  description = "Nome do ambiente (vai nas tags)."
-  type        = string
-  default     = "producao"
 }

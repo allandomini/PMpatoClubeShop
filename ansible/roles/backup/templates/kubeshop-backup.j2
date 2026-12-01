@@ -3,7 +3,7 @@
 # KubeShop - Backup do MongoDB (gerenciado pelo Ansible)
 #
 # Gera um dump compactado do banco da aplicação, confere a
-# integridade, envia uma cópia ao Azure Blob Storage (se configurado)
+# integridade, envia uma cópia ao bucket S3 (se configurado)
 # e apaga dumps locais mais antigos que a retenção.
 #
 # Uso:  sudo kubeshop-backup [--no-upload]
@@ -28,6 +28,16 @@ for arg in "$@"; do
 done
 
 log() { echo "[kubeshop-backup] $(date -u +%FT%TZ) $*"; }
+
+# AWS CLI em container, na rede do host para alcançar o metadata da
+# instância (credenciais do perfil de instância). As variáveis AWS_* só
+# são repassadas se existirem (ex.: endpoint de teste em laboratório).
+aws_cli() {
+  docker run --rm --network host \
+    -e AWS_REGION -e AWS_ENDPOINT_URL -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+    -v "${BACKUP_DIR}:/backups" "${AWS_CLI_IMAGE}" "$@"
+}
+export AWS_REGION
 
 # Impede duas execuções simultâneas.
 exec 9>/run/lock/kubeshop-backup.lock
@@ -59,19 +69,13 @@ echo "${sha256}  ${name}" > "${file}.sha256"
 log "dump local criado: ${name} (${bytes} bytes)"
 
 sent="nao"
-if [[ "${upload}" -eq 1 && -n "${BACKUP_SAS_URL:-}" ]]; then
-  # A URL contém o token SAS: nunca é impressa. Formato: https://conta.blob.core.windows.net/contêiner?token
-  blob_base="${BACKUP_SAS_URL%%\?*}"
-  blob_sas="${BACKUP_SAS_URL#*\?}"
-  curl --fail --silent --show-error --retry 3 --retry-delay 5 \
-    -X PUT -H "x-ms-blob-type: BlockBlob" -H "x-ms-version: 2023-11-03" \
-    --upload-file "${file}" \
-    "${blob_base}/${BACKUP_BUCKET_PREFIX}${name}?${blob_sas}" -o /dev/null
+if [[ "${upload}" -eq 1 && -n "${BACKUP_BUCKET:-}" ]]; then
+  aws_cli s3 cp --only-show-errors "/backups/${name}" "s3://${BACKUP_BUCKET}/${BACKUP_BUCKET_PREFIX}${name}"
   sent="sim"
-  log "cópia enviada ao Blob Storage: ${BACKUP_BUCKET_PREFIX}${name}"
+  log "cópia enviada ao S3: s3://${BACKUP_BUCKET}/${BACKUP_BUCKET_PREFIX}${name}"
 fi
 
-# Retenção local (o bucket guarda as cópias externas).
+# Retenção local (o bucket S3 guarda as cópias externas, com retenção própria).
 removed="$(find "${BACKUP_DIR}" -maxdepth 1 -name 'kubeshop-*.archive.gz*' \
   -mtime +"${BACKUP_RETENTION_DAYS}" -print -delete | wc -l)"
 log "dumps locais removidos pela retenção de ${BACKUP_RETENTION_DAYS} dias: ${removed}"

@@ -3,8 +3,8 @@
 #
 # - mongodump diário (systemd timer), compactado, no volume de
 #   dados em {{ backup_dir }}, com retenção local.
-# - Cópia externa no Azure Blob Storage pelo link SAS do Terraform
-#   (se KUBESHOP_BACKUP_SAS_URL estiver definido).
+# - Cópia externa no bucket S3 do Terraform, enviada pelo AWS CLI em
+#   container com o perfil de instância (sem chaves na VM).
 # - kubeshop-restore restaura um dump local ou do bucket.
 # ==========================================================
 
@@ -20,8 +20,9 @@
       BACKUP_DIR={{ backup_dir }}
       BACKUP_RETENTION_DAYS={{ backup_retention_days }}
       BACKUP_BUCKET_PREFIX={{ backup_bucket_prefix }}
-      # Entre aspas: o token SAS contém "&", que o shell trataria como comando em segundo plano.
-      BACKUP_SAS_URL='{{ backup_sas_url }}'
+      BACKUP_BUCKET={{ backup_bucket }}
+      AWS_REGION={{ aws_region }}
+      AWS_CLI_IMAGE={{ aws_cli_image }}
     owner: root
     group: root
     mode: "0600"
@@ -30,9 +31,9 @@
 - name: Avisa quando não há cópia externa configurada
   ansible.builtin.debug:
     msg: >-
-      KUBESHOP_BACKUP_SAS_URL não definido: os backups ficarão apenas
-      no volume de dados da VM. Defina-o para enviar cópias ao contêiner do Blob Storage.
-  when: backup_sas_url | length == 0
+      Nenhum bucket S3 informado (backup_bucket): os backups ficarão apenas
+      no volume de dados da VM. O inventário gerado pelo Terraform já informa o bucket.
+  when: backup_bucket | length == 0
 
 - name: Instala os scripts de backup e restauração
   ansible.builtin.template:

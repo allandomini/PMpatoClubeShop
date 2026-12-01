@@ -1,0 +1,11 @@
+# Registros sem TLS: vazio em produção. O laboratório local usa um
+# registro próprio em HTTP para testar a troca de docker_tag.
+docker_insecure_registries: []
+
+docker_daemon_config:
+  log-driver: json-file
+  log-opts:
+    max-size: "10m"
+    max-file: "5"
+  live-restore: true
+  insecure-registries: "{{ docker_insecure_registries }}"
