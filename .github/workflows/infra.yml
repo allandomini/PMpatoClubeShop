@@ -193,7 +193,8 @@ jobs:
             echo "<details><summary>Plano completo</summary>"
             echo ""
             echo '```'
-            sed -n '/Terraform will perform/,$p' plan.txt | head -n 400
+            # Sem pipe: com pipefail, "sed | head" falha por Broken pipe.
+            awk '/Terraform will perform/{f=1} f && n++ < 400' plan.txt
             echo '```'
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -260,11 +261,12 @@ jobs:
   # --------------------------------------------------------
   configurar:
     name: Configurar VMs (Ansible site.yml)
-    needs: apply
+    needs: [plan, apply]
     if: >-
       always()
       && contains(fromJSON('["provisionar","configurar"]'), inputs.acao)
-      && contains(fromJSON('["success","skipped"]'), needs.apply.result)
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     environment: producao
     steps:

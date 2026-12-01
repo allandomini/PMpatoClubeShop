@@ -67,6 +67,8 @@ runs:
         set -euo pipefail
         case "${ENVIRONMENT}" in dev|homolog|prod) ;; *) echo "::error::environment inválido: ${ENVIRONMENT}"; exit 1 ;; esac
         echo "::add-mask::${CLIENT_SECRET}"
+        # O IP administrativo não é segredo, mas logs de repositório público são públicos.
+        for ip in $(jq -r '.[]' <<< "${ADMIN_CIDRS}"); do echo "::add-mask::${ip}"; echo "::add-mask::${ip%/*}"; done
         {
           echo "TF_IN_AUTOMATION=1"
           echo "TF_INPUT=0"
