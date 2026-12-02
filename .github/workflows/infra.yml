@@ -129,6 +129,8 @@ env:
   KS_EXTRA_PACKAGES: ${{ inputs.extra_packages }}
   TF_VAR_instance_name: ${{ inputs.instance_name || 'vm-kubeshop' }}
   TF_VAR_instance_type: ${{ inputs.instance_type || 'Standard_B2s' }}
+  # Tamanho da VM do banco: variável do repositório (padrão Standard_B2s).
+  TF_VAR_db_vm_size: ${{ vars.DB_VM_SIZE || 'Standard_B2s' }}
 
 jobs:
   # --------------------------------------------------------
